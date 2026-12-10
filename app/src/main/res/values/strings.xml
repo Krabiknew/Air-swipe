@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Air Swipe</string>
+    <string name="a11y_desc">Lets Air Swipe perform swipes on the screen when you flick your finger in front of the camera. It does not read your screen content.</string>
+</resources>
