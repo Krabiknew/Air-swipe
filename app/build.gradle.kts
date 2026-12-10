@@ -10,10 +10,25 @@ android {
         applicationId = "com.airswipe"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
+        // real phones only: keeps the download small
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
-    buildTypes { release { isMinifyEnabled = false } }
+    // Same key for every build, so new versions install over old ones.
+    // (A personal hobby key, not a secret.)
+    signingConfigs {
+        create("shared") {
+            storeFile = file("airswipe.keystore")
+            storePassword = "airswipe"
+            keyAlias = "airswipe"
+            keyPassword = "airswipe"
+        }
+    }
+    buildTypes {
+        debug { signingConfig = signingConfigs.getByName("shared") }
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("shared") }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -24,6 +39,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":engine"))
     val camerax = "1.3.4"
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")

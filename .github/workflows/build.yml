@@ -5,6 +5,7 @@ on:
   workflow_dispatch: {}
 permissions:
   contents: write
+  issues: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,8 +23,31 @@ jobs:
           mkdir -p app/src/main/assets
           curl -fL -o app/src/main/assets/hand_landmarker.task \
             https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
-      - name: Build
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Test gesture engine and build app
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle :engine:test :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+      - name: Report failure as an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          {
+            echo "Build ${{ github.run_number }} failed at commit ${{ github.sha }}."
+            echo
+            echo '### Errors'
+            echo '```'
+            grep -E "^e: |error:|FAILED|What went wrong|Exception|expected:" build.log | head -80 || true
+            echo '```'
+            echo '### Log tail'
+            echo '```'
+            tail -n 150 build.log || true
+            echo '```'
+          } > report.md
+          head -c 60000 report.md > body.md
+          gh issue create -R "${{ github.repository }}" --title "Build ${{ github.run_number }} failed" --body-file body.md
       - run: cp app/build/outputs/apk/debug/app-debug.apk AirSwipe.apk
       - uses: softprops/action-gh-release@v2
         with:

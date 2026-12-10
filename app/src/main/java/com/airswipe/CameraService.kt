@@ -1,16 +1,20 @@
 package com.airswipe
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.Display
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -19,6 +23,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
+import com.airswipe.engine.Action
+import com.airswipe.engine.Config
+import com.airswipe.engine.GestureEngine
+import com.airswipe.engine.Mode
+import com.airswipe.engine.P
+import com.airswipe.engine.Pose
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
@@ -26,9 +36,8 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import kotlin.math.abs
 
-/** Runs the front camera + hand tracking in the background and turns finger flicks into swipes. */
+/** Runs the front camera and hand tracking in the background and turns hand gestures into actions. */
 class CameraService : LifecycleService() {
 
     companion object {
@@ -38,15 +47,28 @@ class CameraService : LifecycleService() {
         private const val CHANNEL = "airswipe"
     }
 
-    private data class Pt(val x: Float, val y: Float, val t: Long)
-
-    private var landmarker: HandLandmarker? = null
+    @Volatile private var landmarker: HandLandmarker? = null
     private var provider: ProcessCameraProvider? = null
-    private lateinit var executor: ExecutorService
-    private val hist = ArrayDeque<Pt>()
-    private var lastSwipe = 0L
-    private var lastTs = 0L
+    private var analysis: ImageAnalysis? = null
+    private var executor: ExecutorService? = null
     private var started = false
+    private var lastTs = 0L
+
+    private val engine = GestureEngine()
+    /** Settings changed on the main thread, picked up by the camera thread on its next frame. */
+    @Volatile private var pendingConfig: Config? = null
+    private lateinit var prefs: SharedPreferences
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { p, _ ->
+        pendingConfig = Prefs.config(p)
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            if (id == Display.DEFAULT_DISPLAY) updateRotation()
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
@@ -56,13 +78,21 @@ class CameraService : LifecycleService() {
         }
         if (!started) {
             started = true
-            startInForeground()
+            if (!startInForeground()) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            prefs = getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE)
+            engine.config = Prefs.config(prefs)
+            prefs.registerOnSharedPreferenceChangeListener(prefListener)
+            getSystemService(DisplayManager::class.java)
+                .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
             startCamera()
         }
         return START_NOT_STICKY
     }
 
-    private fun startInForeground() {
+    private fun startInForeground(): Boolean {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Air Swipe running", NotificationManager.IMPORTANCE_LOW)
@@ -74,20 +104,27 @@ class CameraService : LifecycleService() {
         val open = PendingIntent.getActivity(
             this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
-        val n: Notification = NotificationCompat.Builder(this, CHANNEL)
+        val n = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setContentTitle("Air Swipe is watching for hand swipes")
-            .setContentText("Flick your index finger to swipe. Tap Stop to turn off.")
+            .setContentTitle("Air Swipe is on")
+            .setContentText("Watching for hand gestures. Pinch and hold to pause.")
             .setContentIntent(open)
             .addAction(0, "Stop", stop)
             .setOngoing(true)
             .build()
-        val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
-        ServiceCompat.startForeground(this, 1, n, type)
+        return try {
+            val type = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+            ServiceCompat.startForeground(this, 1, n, type)
+            true
+        } catch (e: Exception) {
+            lastError = "Couldn't start: ${e.message}. Make sure camera access is allowed."
+            false
+        }
     }
 
     private fun startCamera() {
-        executor = Executors.newSingleThreadExecutor()
+        val ex = Executors.newSingleThreadExecutor()
+        executor = ex
         try {
             val opts = HandLandmarker.HandLandmarkerOptions.builder()
                 .setBaseOptions(
@@ -111,19 +148,22 @@ class CameraService : LifecycleService() {
 
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (!started) return@addListener
             try {
                 val p = future.get()
                 provider = p
-                val analysis = ImageAnalysis.Builder()
+                val a = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setTargetRotation(currentRotation())
                     .build()
-                analysis.setAnalyzer(executor) { analyze(it) }
+                a.setAnalyzer(ex) { analyze(it) }
+                analysis = a
                 p.unbindAll()
-                p.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                p.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, a)
                 running = true
                 lastError = null
-                SwipeService.instance?.setState(SwipeService.NO_HAND)
+                SwipeService.instance?.setState(SwipeService.State.NO_HAND, "")
             } catch (e: Exception) {
                 lastError = "Camera failed to start: ${e.message}"
                 stopSelf()
@@ -131,11 +171,32 @@ class CameraService : LifecycleService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun currentRotation(): Int =
+        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+
+    /** Keep camera images upright for the current screen orientation, so "up" is always screen-up. */
+    private fun updateRotation() {
+        analysis?.targetRotation = currentRotation()
+    }
+
     private fun analyze(img: ImageProxy) {
+        try {
+            analyzeFrame(img)
+        } catch (e: Throwable) {
+            // never let one bad frame crash the app
+            try { img.close() } catch (_: Throwable) { }
+        }
+    }
+
+    private fun analyzeFrame(img: ImageProxy) {
         val lm = landmarker
-        if (lm == null) { img.close(); return }
+        if (lm == null) {
+            img.close()
+            return
+        }
         val rot = img.imageInfo.rotationDegrees
-        val raw: Bitmap = try { img.toBitmap() } finally { img.close() }
+        val raw: Bitmap = try { img.toBitmap() } catch (e: Exception) { img.close(); return }
+        img.close()
         val upright = if (rot != 0) {
             Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rot.toFloat()) }, false)
         } else raw
@@ -144,57 +205,59 @@ class CameraService : LifecycleService() {
         if (ts <= lastTs) ts = lastTs + 1
         lastTs = ts
 
+        pendingConfig?.let {
+            pendingConfig = null
+            val wasCursor = engine.config.mode == Mode.CURSOR
+            engine.config = it
+            if (wasCursor && it.mode != Mode.CURSOR) SwipeService.instance?.hideCursor()
+        }
+
         val result = try {
             lm.detectForVideo(BitmapImageBuilder(upright).build(), ts)
-        } catch (e: Exception) { return }
-
-        val hand = result.landmarks().firstOrNull()
-        val svc = SwipeService.instance
-        if (hand == null) {
-            hist.clear()
-            svc?.setState(SwipeService.NO_HAND)
+        } catch (e: Exception) {
             return
         }
-        svc?.setState(SwipeService.HAND)
-        val tip = hand[8] // index fingertip
-        // Front camera image is un-mirrored: flip x so "left" means the user's left.
-        track(1f - tip.x(), tip.y(), ts)
+        // Front camera images are not mirrored: flip x so "left" is the user's left.
+        val hand = result.landmarks().firstOrNull()?.map { P(1f - it.x(), it.y()) }
+        val aspect = upright.width.toFloat() / upright.height.toFloat()
+        val actions = engine.process(hand, ts, aspect)
+
+        if (!running) return // stopped while this frame was being processed
+        val svc = SwipeService.instance ?: return
+        for (a in actions) svc.perform(a)
+        when {
+            engine.paused -> svc.setState(SwipeService.State.PAUSED, "Paused")
+            hand == null -> svc.setState(SwipeService.State.NO_HAND, "")
+            else -> svc.setState(SwipeService.State.HAND, poseLabel(engine.pose, engine.config))
+        }
     }
 
-    private fun track(x: Float, y: Float, t: Long) {
-        val prefs = getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE)
-        val dist = Prefs.dist(prefs)
-        val window = Prefs.time(prefs)
-        val cool = Prefs.cool(prefs)
-
-        hist.addLast(Pt(x, y, t))
-        while (hist.isNotEmpty() && t - hist.first().t > window) hist.removeFirst()
-        if (t - lastSwipe < cool || hist.size < 3) return
-
-        val a = hist.first()
-        val b = hist.last()
-        val dx = b.x - a.x
-        val dy = b.y - a.y
-        val dir = when {
-            abs(dx) > dist && abs(dx) > 1.6f * abs(dy) -> if (dx > 0) "right" else "left"
-            abs(dy) > dist * 0.8f && abs(dy) > 1.6f * abs(dx) -> if (dy > 0) "down" else "up"
-            else -> return
-        }
-        lastSwipe = t
-        hist.clear()
-        val out = if (Prefs.reverse(prefs)) when (dir) {
-            "left" -> "right"; "right" -> "left"; "up" -> "down"; else -> "up"
-        } else dir
-        SwipeService.instance?.swipe(out)
+    /** Small hint in the status pill so you can see which pose it recognises. */
+    private fun poseLabel(p: Pose, c: Config): String = when (p) {
+        Pose.FIST -> if (c.fistBack) "Fist → Back" else ""
+        Pose.THUMBS_UP -> if (c.thumbHome) "Thumb → Home" else ""
+        Pose.PEACE -> if (c.peaceDoubleTap) "✌ → Double tap" else ""
+        Pose.OPEN_PALM -> if (c.palmTap && c.mode == Mode.SWIPE) "Palm → Tap" else ""
+        Pose.PINCH -> if (c.mode == Mode.CURSOR) "Pinch" else if (c.pinchPause) "Hold to pause" else ""
+        else -> ""
     }
 
     override fun onDestroy() {
         running = false
-        SwipeService.instance?.setState(SwipeService.OFF)
+        started = false
+        if (::prefs.isInitialized) prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+        try { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) } catch (_: Exception) { }
+        SwipeService.instance?.setState(SwipeService.State.OFF, "")
+        SwipeService.instance?.hideCursor()
         try { provider?.unbindAll() } catch (_: Exception) { }
-        if (::executor.isInitialized) {
-            executor.execute { landmarker?.close(); landmarker = null }
-            executor.shutdown()
+        executor?.let { ex ->
+            ex.execute {
+                try { landmarker?.close() } catch (_: Throwable) { }
+                landmarker = null
+                SwipeService.instance?.setState(SwipeService.State.OFF, "")
+                SwipeService.instance?.hideCursor()
+            }
+            ex.shutdown()
         }
         super.onDestroy()
     }

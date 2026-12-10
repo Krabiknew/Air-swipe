@@ -4,4 +4,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "AirSwipe"
-include(":app")
+include(":app", ":engine")
