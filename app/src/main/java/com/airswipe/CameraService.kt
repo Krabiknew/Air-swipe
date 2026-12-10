@@ -25,6 +25,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import com.airswipe.engine.Action
 import com.airswipe.engine.Config
+import com.airswipe.engine.Dir
+import com.airswipe.engine.EyeEngine
+import com.airswipe.engine.EyeFeatures
 import com.airswipe.engine.GestureEngine
 import com.airswipe.engine.Mode
 import com.airswipe.engine.P
@@ -33,6 +36,7 @@ import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -48,6 +52,7 @@ class CameraService : LifecycleService() {
     }
 
     @Volatile private var landmarker: HandLandmarker? = null
+    @Volatile private var faceLandmarker: FaceLandmarker? = null
     private var provider: ProcessCameraProvider? = null
     private var analysis: ImageAnalysis? = null
     private var executor: ExecutorService? = null
@@ -55,6 +60,7 @@ class CameraService : LifecycleService() {
     private var lastTs = 0L
 
     private val engine = GestureEngine()
+    private val eyeEngine = EyeEngine()
     /** Settings changed on the main thread, picked up by the camera thread on its next frame. */
     @Volatile private var pendingConfig: Config? = null
     private lateinit var prefs: SharedPreferences
@@ -84,6 +90,7 @@ class CameraService : LifecycleService() {
             }
             prefs = getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE)
             engine.config = Prefs.config(prefs)
+            eyeEngine.config = engine.config
             prefs.registerOnSharedPreferenceChangeListener(prefListener)
             getSystemService(DisplayManager::class.java)
                 .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
@@ -107,7 +114,7 @@ class CameraService : LifecycleService() {
         val n = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setContentTitle("Air Swipe is on")
-            .setContentText("Watching for hand gestures. Pinch and hold to pause.")
+            .setContentText("Watching for gestures. Tap Stop to turn off.")
             .setContentIntent(open)
             .addAction(0, "Stop", stop)
             .setOngoing(true)
@@ -125,23 +132,11 @@ class CameraService : LifecycleService() {
     private fun startCamera() {
         val ex = Executors.newSingleThreadExecutor()
         executor = ex
+        // load the tracker for the current mode now, so a loading error shows up right away
         try {
-            val opts = HandLandmarker.HandLandmarkerOptions.builder()
-                .setBaseOptions(
-                    BaseOptions.builder()
-                        .setModelAssetPath("hand_landmarker.task")
-                        .setDelegate(Delegate.CPU)
-                        .build()
-                )
-                .setRunningMode(RunningMode.VIDEO)
-                .setNumHands(1)
-                .setMinHandDetectionConfidence(0.6f)
-                .setMinHandPresenceConfidence(0.5f)
-                .setMinTrackingConfidence(0.5f)
-                .build()
-            landmarker = HandLandmarker.createFromOptions(this, opts)
+            if (engine.config.mode == Mode.EYES) faceTracker() else handTracker()
         } catch (e: Exception) {
-            lastError = "Hand tracker failed to load: ${e.message}"
+            lastError = "Tracker failed to load: ${e.message}"
             stopSelf()
             return
         }
@@ -171,6 +166,31 @@ class CameraService : LifecycleService() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun handTracker(): HandLandmarker = landmarker ?: HandLandmarker.createFromOptions(
+        this,
+        HandLandmarker.HandLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").setDelegate(Delegate.CPU).build())
+            .setRunningMode(RunningMode.VIDEO)
+            .setNumHands(1)
+            .setMinHandDetectionConfidence(0.6f)
+            .setMinHandPresenceConfidence(0.5f)
+            .setMinTrackingConfidence(0.5f)
+            .build()
+    ).also { landmarker = it }
+
+    private fun faceTracker(): FaceLandmarker = faceLandmarker ?: FaceLandmarker.createFromOptions(
+        this,
+        FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath("face_landmarker.task").setDelegate(Delegate.CPU).build())
+            .setRunningMode(RunningMode.VIDEO)
+            .setNumFaces(1)
+            .setOutputFaceBlendshapes(true)
+            .setMinFaceDetectionConfidence(0.5f)
+            .setMinFacePresenceConfidence(0.5f)
+            .setMinTrackingConfidence(0.5f)
+            .build()
+    ).also { faceLandmarker = it }
+
     private fun currentRotation(): Int =
         getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
 
@@ -189,8 +209,7 @@ class CameraService : LifecycleService() {
     }
 
     private fun analyzeFrame(img: ImageProxy) {
-        val lm = landmarker
-        if (lm == null) {
+        if (!running && !started) {
             img.close()
             return
         }
@@ -209,14 +228,17 @@ class CameraService : LifecycleService() {
             pendingConfig = null
             val wasCursor = engine.config.mode == Mode.CURSOR
             engine.config = it
+            eyeEngine.config = it
             if (wasCursor && it.mode != Mode.CURSOR) SwipeService.instance?.hideCursor()
+            if (it.mode != Mode.EYES) eyeEngine.reset()
         }
 
-        val result = try {
-            lm.detectForVideo(BitmapImageBuilder(upright).build(), ts)
-        } catch (e: Exception) {
-            return
-        }
+        if (engine.config.mode == Mode.EYES) eyeFrame(upright, ts) else handFrame(upright, ts)
+    }
+
+    private fun handFrame(upright: Bitmap, ts: Long) {
+        val tracker = try { handTracker() } catch (e: Exception) { lastError = "Hand tracker failed: ${e.message}"; return }
+        val result = tracker.detectForVideo(BitmapImageBuilder(upright).build(), ts)
         // Front camera images are not mirrored: flip x so "left" is the user's left.
         val hand = result.landmarks().firstOrNull()?.map { P(1f - it.x(), it.y()) }
         val aspect = upright.width.toFloat() / upright.height.toFloat()
@@ -229,6 +251,27 @@ class CameraService : LifecycleService() {
             engine.paused -> svc.setState(SwipeService.State.PAUSED, "Paused")
             hand == null -> svc.setState(SwipeService.State.NO_HAND, "")
             else -> svc.setState(SwipeService.State.HAND, poseLabel(engine.pose, engine.config))
+        }
+    }
+
+    private fun eyeFrame(upright: Bitmap, ts: Long) {
+        val tracker = try { faceTracker() } catch (e: Exception) { lastError = "Face tracker failed: ${e.message}"; return }
+        val result = tracker.detectForVideo(BitmapImageBuilder(upright).build(), ts)
+        val face = result.faceLandmarks().firstOrNull()?.map { P(1f - it.x(), it.y()) }
+        val shapes: Map<String, Float> = result.faceBlendshapes().orElse(null)?.firstOrNull()
+            ?.associate { it.categoryName() to it.score() } ?: emptyMap()
+        val eyes = face?.let { EyeFeatures.from(it, shapes) }
+        val actions = eyeEngine.process(eyes, ts)
+
+        if (!running) return
+        val svc = SwipeService.instance ?: return
+        for (a in actions) svc.perform(a)
+        when {
+            eyeEngine.paused -> svc.setState(SwipeService.State.PAUSED, "Paused")
+            eyes == null -> svc.setState(SwipeService.State.NO_HAND, "No face")
+            else -> svc.setState(SwipeService.State.HAND, when (eyeEngine.looking) {
+                Dir.LEFT -> "Eyes ←"; Dir.RIGHT -> "Eyes →"; Dir.UP -> "Eyes ↑"; Dir.DOWN -> "Eyes ↓"; null -> "Eyes"
+            })
         }
     }
 
@@ -253,7 +296,9 @@ class CameraService : LifecycleService() {
         executor?.let { ex ->
             ex.execute {
                 try { landmarker?.close() } catch (_: Throwable) { }
+                try { faceLandmarker?.close() } catch (_: Throwable) { }
                 landmarker = null
+                faceLandmarker = null
                 SwipeService.instance?.setState(SwipeService.State.OFF, "")
                 SwipeService.instance?.hideCursor()
             }

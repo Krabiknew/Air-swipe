@@ -180,7 +180,7 @@ class SwipeService : AccessibilityService() {
             flashing -> Color.parseColor("#FF4A1C") to flashText!!
             state == State.PAUSED -> Color.parseColor("#2563EB") to "Paused"
             state == State.HAND -> Color.parseColor("#16A34A") to stateText
-            else -> Color.parseColor("#6B7280") to ""
+            else -> Color.parseColor("#6B7280") to stateText
         }
         pillBg?.setColor(color)
         p.text = text

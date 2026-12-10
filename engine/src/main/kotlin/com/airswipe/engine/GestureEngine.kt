@@ -89,6 +89,7 @@ class GestureEngine(config: Config = Config()) {
         }
 
         when (config.mode) {
+            Mode.EYES -> {} // handled by EyeEngine
             Mode.SWIPE -> {
                 trackSwipe(lm, t, out)
                 if (out.isEmpty()) firePose(out, t, still)

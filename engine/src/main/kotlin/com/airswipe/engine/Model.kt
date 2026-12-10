@@ -5,7 +5,7 @@ data class P(val x: Float, val y: Float)
 
 enum class Pose { NONE, OPEN_PALM, FIST, THUMBS_UP, PEACE, POINT, PINCH, OTHER }
 
-enum class Mode { SWIPE, CURSOR }
+enum class Mode { SWIPE, CURSOR, EYES }
 
 enum class Dir { LEFT, RIGHT, UP, DOWN }
 
@@ -29,6 +29,10 @@ data class Config(
     val pauseHoldMs: Long = 1500,
     /** Cursor speed: the middle 1/gain of the camera frame covers the whole screen. */
     val cursorGain: Float = 1.7f,
+    /** Eye mode: 1 (needs a big glance) to 10 (reacts to small glances). */
+    val eyeSensitivity: Int = 5,
+    val eyeWinkTap: Boolean = true,
+    val eyeClosePause: Boolean = true,
 )
 
 /** What the engine wants the phone to do. Screen positions are fractions 0..1 of the screen. */

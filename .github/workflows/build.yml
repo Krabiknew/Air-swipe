@@ -18,11 +18,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - name: Download hand-tracking model
+      - name: Download hand and face tracking models
         run: |
           mkdir -p app/src/main/assets
-          curl -fL -o app/src/main/assets/hand_landmarker.task \
+          curl -fL --retry 3 -o app/src/main/assets/hand_landmarker.task \
             https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+          curl -fL --retry 3 -o app/src/main/assets/face_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
       - name: Test gesture engine and build app
         shell: bash
         run: |

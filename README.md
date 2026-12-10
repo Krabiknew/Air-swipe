@@ -17,6 +17,10 @@ landmarker, on-device) and an Accessibility Service performs the action in whate
 **Air cursor mode:** a circle follows your hand. Pinch to tap, pinch-move-release to drag or scroll,
 pinch and hold ~1 s to long press. Every gesture can be turned off in the app.
 
+**Eye mode:** glance up / down / left / right and back to swipe that way, wink either eye to tap
+the middle of the screen, close both eyes for 1 s to pause or resume. Uses MediaPipe's face
+landmarker (irises + eyelids). Long looks and reading are ignored.
+
 ## Get the app
 Every push to `main` runs the tests, builds an APK and publishes it as a release:
 `https://github.com/Krabiknew/Air-swipe/releases/latest/download/AirSwipe.apk`
@@ -29,5 +33,5 @@ Every push to `main` runs the tests, builds an APK and publishes it as a release
 4. **Start Air Swipe**, switch to any app, and use your hand.
 
 ## Code
-- `engine/`: all gesture logic in plain Kotlin, with unit tests on simulated hands (`gradle :engine:test`).
+- `engine/`: all gesture logic (hands: `GestureEngine`, eyes: `EyeEngine`) in plain Kotlin, with unit tests on simulated hands (`gradle :engine:test`).
 - `app/`: camera + MediaPipe (`CameraService`), screen control and overlays (`SwipeService`), settings screen (`MainActivity`).

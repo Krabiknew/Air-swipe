@@ -124,17 +124,27 @@ class MainActivity : AppCompatActivity() {
         val rCursor = RadioButton(this).apply {
             id = View.generateViewId(); text = "Air cursor: move a pointer, pinch to tap"; minHeight = dp(48)
         }
+        val rEyes = RadioButton(this).apply {
+            id = View.generateViewId(); text = "Eye mode: glance to swipe, wink to tap"; minHeight = dp(48)
+        }
         group.addView(rSwipe)
         group.addView(rCursor)
-        group.check(if (prefs.getString("mode", "swipe") == "cursor") rCursor.id else rSwipe.id)
+        group.addView(rEyes)
+        group.check(when (prefs.getString("mode", "swipe")) {
+            "cursor" -> rCursor.id
+            "eyes" -> rEyes.id
+            else -> rSwipe.id
+        })
         group.setOnCheckedChangeListener { _, id ->
-            prefs.edit().putString("mode", if (id == rCursor.id) "cursor" else "swipe").apply()
+            val m = when (id) { rCursor.id -> "cursor"; rEyes.id -> "eyes"; else -> "swipe" }
+            prefs.edit().putString("mode", m).apply()
         }
+        text("You can switch modes while Air Swipe is running.", 13f)
         col.addView(group)
 
         // ---- gestures ----
-        text("Gestures", 18f, true)
-        text("Hold a pose still for about half a second.", 14f)
+        text("Hand gestures", 18f, true)
+        text("For swipe and air cursor modes. Hold a pose still for about half a second.", 14f)
         toggle("✊ Fist → Back", "fist")
         toggle("👍 Thumbs up → Home", "thumb")
         toggle("✌️ Peace sign → Double tap (like)", "peace")
@@ -147,6 +157,11 @@ class MainActivity : AppCompatActivity() {
         slider("Max time for a flick", "time", 150, 700, 380) { "$it ms" }
         slider("Pause between swipes", "cool", 300, 1500, 700) { "$it ms" }
         toggle("Reverse swipe direction", "reverse", false)
+
+        text("Eye mode", 18f, true)
+        slider("Eye sensitivity (higher = smaller glances count)", "eyeSens", 1, 10, 5) { "$it" }
+        toggle("😉 Wink (either eye) → Tap middle of screen", "eyeWink")
+        toggle("😑 Close both eyes 1 s → Pause / resume", "eyeClose")
 
         text("Pose & cursor settings", 18f, true)
         slider("Hold time for poses", "hold", 300, 1200, 600) { "$it ms" }
@@ -162,6 +177,12 @@ class MainActivity : AppCompatActivity() {
                 "• A circle follows your hand. Pinch thumb and index finger to tap where it is.\n" +
                 "• Pinch, move, let go = drag or scroll.\n" +
                 "• Pinch and hold about 1 s = long press.\n\n" +
+                "Eye mode\n" +
+                "• Glance quickly up, down, left or right and back: the screen swipes that way. Up = next video.\n" +
+                "• Move only your eyes, not your head, and come back to the screen within about a second.\n" +
+                "• Long looks and reading are ignored. Normal blinks are ignored.\n" +
+                "• Wink to tap. Close both eyes for a second to pause or resume.\n" +
+                "• Face the phone at 30–50 cm in good light. Glasses with strong reflections can make it worse.\n\n" +
                 "Tips\n" +
                 "• Prop the phone up. Keep your hand 30–60 cm away, palm facing the screen, in good light.\n" +
                 "• The pill at the top right shows what it sees: grey = no hand, green = hand (and the pose it " +
