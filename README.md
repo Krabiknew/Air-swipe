@@ -1,16 +1,33 @@
 # Air Swipe (Android)
 
-Swipe your phone without touching it: the front camera tracks your index finger
-(Google MediaPipe hand landmarker) and an Accessibility Service performs the swipe
-in whatever app is open.
+Use your phone without touching it. The front camera tracks your hand (Google MediaPipe hand
+landmarker, on-device) and an Accessibility Service performs the action in whatever app is open.
+
+## Gestures
+
+| Gesture | Action |
+|---|---|
+| Flick hand left / right / up / down | Swipe the screen that way (swipe mode) |
+| ✊ Fist, held | Back |
+| 👍 Thumbs up, held | Home |
+| ✌️ Peace sign, held | Double tap (like) |
+| ✋ Open palm, held | Tap middle of screen (pause/play), swipe mode |
+| 🤏 Pinch, held 1.5 s | Pause / resume Air Swipe |
+
+**Air cursor mode:** a circle follows your hand. Pinch to tap, pinch-move-release to drag or scroll,
+pinch and hold ~1 s to long press. Every gesture can be turned off in the app.
 
 ## Get the app
-Every push to `main` builds an APK with GitHub Actions and publishes it as a release.
-On your phone open: `https://github.com/<you>/<repo>/releases/latest/download/AirSwipe.apk`
+Every push to `main` runs the tests, builds an APK and publishes it as a release:
+`https://github.com/Krabiknew/Air-swipe/releases/latest/download/AirSwipe.apk`
 
 ## Set up on the phone
-1. Install the APK (allow "Install unknown apps" for your browser when asked).
+1. Install the APK. If Play Protect blocks it, pause "Scan apps with Play Protect" in the Play Store while installing, then turn it back on.
 2. Open Air Swipe → **Allow camera**.
 3. **Open Accessibility settings** → Air Swipe → turn on.
    If it's greyed out: App info → ⋮ → *Allow restricted settings*, then try again.
-4. **Start Air Swipe**, switch to any app, and flick your finger.
+4. **Start Air Swipe**, switch to any app, and use your hand.
+
+## Code
+- `engine/`: all gesture logic in plain Kotlin, with unit tests on simulated hands (`gradle :engine:test`).
+- `app/`: camera + MediaPipe (`CameraService`), screen control and overlays (`SwipeService`), settings screen (`MainActivity`).
